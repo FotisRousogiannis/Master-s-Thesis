@@ -89,6 +89,11 @@ fi
 cd "$DOCKER_DIR" || fail "Δεν βρέθηκε ο φάκελος $DOCKER_DIR"
 COMPOSE=(docker compose -f compose.yaml -f compose.usb.yaml)
 [ -e /dev/dri ] && COMPOSE+=(-f compose.gpu.yaml)
+# the NVIDIA card only if it is there, its driver answers and Docker knows the runtime: otherwise nothing would start
+if [ -e /dev/nvidiactl ] && nvidia-smi -L >/dev/null 2>&1 \
+    && docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q '"nvidia"'; then
+    COMPOSE+=(-f compose.nvidia.yaml)
+fi
 
 progress_start
 if ! docker image inspect robotic-arm-dev:jazzy >/dev/null 2>&1; then

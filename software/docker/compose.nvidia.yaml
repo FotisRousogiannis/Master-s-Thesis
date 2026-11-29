@@ -1,0 +1,10 @@
+# Optional override for Linux hosts with an NVIDIA card and the NVIDIA Container Toolkit (docs/decisions/0034). Used
+# automatically by software/launcher/arm_studio.sh when both are there.
+# Programs keep drawing on the Intel card (faster for Arm Studio on this laptop); to put one on the NVIDIA card:
+#   __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia rviz2
+services:
+  dev:
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics,display

@@ -9,6 +9,7 @@ node (50 Hz), ώστε τίποτα να μην «κολλά» το node, και
     Wait(s)            περιμένει (ο βραχίονας ηρεμεί)
     Read()             → {κανάλι: γωνία} των encoders που παρακολουθούνται
     Note(κείμενο)      πρόοδος για το Arm Studio
+    Sample(δεδομένα)   ένα βήμα μέτρησης για το γράφημα του Arm Studio (π.χ. παλμός και κίνηση)
 
 Ασφάλεια σε ΚΑΘΕ κύκλο: encoder που χάνεται → στάση· μετακίνηση πάνω από max_travel_deg από
 την αρχή της διαδικασίας → στάση. Στο τέλος ή σε διακοπή: κανένας παλμός.
@@ -49,6 +50,11 @@ class Note:
     text: str
 
 
+@dataclass(frozen=True)
+class Sample:
+    data: dict
+
+
 class RoutineError(Exception):
     """Η διαδικασία δεν μπορεί να συνεχίσει (το μήνυμα πάει στο Arm Studio)."""
 
@@ -64,6 +70,7 @@ class Runner:
         self.routine, self.encoders, self.pwm = routine, encoders, pwm
         self.max_travel_deg = max_travel_deg
         self.notes = []                 # πρόοδος που δεν έχει σταλεί ακόμα
+        self.samples = []               # βήματα μέτρησης που δεν έχουν σταλεί ακόμα
         self.result, self.error, self.done = None, None, False
         self._action, self._until, self._written = None, None, set()
         self._start, self._last, self._travel = None, {}, {}
@@ -160,6 +167,10 @@ class Runner:
                 self.notes.append(action.text)
                 value = None
                 continue
+            if isinstance(action, Sample):
+                self.samples.append(action.data)
+                value = None
+                continue
             if isinstance(action, Read):
                 value = {ch: readings.get(ch) for ch in self._start}
                 continue
@@ -225,6 +236,7 @@ def servo_deadband(channel, neutral, brake, step_us=10, max_us=400, hold_s=0.5, 
             yield Wait(settle_s)
             after = yield Read()
             moved = max(abs(wrap(after[ch] - before[ch])) for ch in before)
+            yield Sample({'pulse_us': pulse, 'moved_deg': round(moved, 3), 'direction': direction})
             if moved >= min_move_deg:
                 edge = pulse
                 break
@@ -303,6 +315,8 @@ def gripper_pressure(pulses, channel, sign, zero_deg, closed_deg, sensors, safet
             position = sign * wrap(angles[channel] - zero_deg)
             if position <= closed_deg:
                 return result('closed')
+            yield Sample({'position_deg': round(position, 2),                # for the live values
+                          'volts': {n: round(v, 3) for n, v in volts.items()}})
             if count % note_every == 0:
                 text = '  '.join(f'{n} {v:.2f} V' for n, v in volts.items())
                 yield Note(f'{position:+.1f}° · {text}')

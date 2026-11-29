@@ -220,6 +220,8 @@ class Session:
                 result = self.identifier.scan()
             elif op == 'read':
                 result = self.identifier.read()
+            elif op == 'adc':
+                result = self._adc(request.get('channel'))
             elif op == 'jog':
                 plain = bool(request.get('plain', False))
                 self.identifier.start_jog(self._servos(request.get('servos') or {}, plain),
@@ -239,7 +241,7 @@ class Session:
                 self.stop_all()
                 result = 'στάση'
             else:
-                raise ValueError(f'άγνωστη εντολή {op!r} (scan, read, jog, drive, routine, '
+                raise ValueError(f'άγνωστη εντολή {op!r} (scan, read, adc, jog, drive, routine, '
                                  'ping, stop, exit)')
         except (ValueError, TypeError) as exc:
             return {**reply, 'ok': False, 'error': str(exc)}
@@ -272,6 +274,20 @@ class Session:
             self.stop_all()
             replies.append({'id': None, 'op': 'error', 'ok': False, 'error': 'το I²C δεν απαντά'})
         return replies
+
+    def _adc(self, channel) -> dict:
+        """Οι τάσεις A0–A3 του ADS1115 σε ένα κανάλι του mux (για να βρεθεί ποια είσοδος είναι κάθε ZD10):
+        {είσοδος: {'volts', 'status'}}."""
+        if self.identifier.force is None:
+            raise ValueError('δεν υπάρχουν αισθητήρες πίεσης σε αυτόν τον driver')
+        if channel is None:
+            raise ValueError('λείπει το κανάλι του ADS1115')
+        result = {}
+        for analog_input in range(4):
+            value, status = self.identifier.force(int(channel), analog_input).read()
+            result[str(analog_input)] = {'volts': None if math.isnan(value) else round(value, 3),
+                                         'status': status}
+        return result
 
     def stop_all(self) -> None:
         """Κάθε κίνηση σταματά: jog (φρένο), drive και διαδικασία (κανένας παλμός)."""
@@ -404,7 +420,9 @@ class Session:
         runner.tick(now)
         replies = [{'id': self._routine_id, 'op': 'progress', 'ok': True, 'result': text}
                    for text in runner.notes]
-        runner.notes = []
+        replies += [{'id': self._routine_id, 'op': 'sample', 'ok': True, 'result': data}
+                    for data in runner.samples]
+        runner.notes, runner.samples = [], []
         if runner.done:
             self.runner = None
             end = {'id': self._routine_id, 'op': 'routine', 'ok': not runner.error}

@@ -56,6 +56,24 @@ def test_servo_deadband_like_teleop_10(bench):
     assert len(notes) == 2
 
 
+def test_servo_deadband_sends_every_step_for_the_graph(bench):
+    sim, session = bench
+    session.handle({'id': 7, 'op': 'routine', 'name': 'servo_deadband', 'servo': 'servo_1',
+                    'brake': ['servo_2']}, 0.0)
+    now, samples = 0.0, []
+    while now < 60.0:
+        sim.step(DT)
+        now += DT
+        session.last_request = now
+        replies = session.tick(now)
+        samples += [r['result'] for r in replies if r['op'] == 'sample']
+        if any(r['op'] == 'routine' for r in replies):
+            break
+    up = [s for s in samples if s['direction'] == 1]
+    assert up and up[0]['pulse_us'] < up[-1]['pulse_us'] and up[-1]['moved_deg'] >= 0.5
+    assert all(s['moved_deg'] < 0.5 for s in up[:-1])                         # κινήθηκε μόνο στο τελευταίο
+
+
 def test_joint_deadband_like_teleop_9(bench):
     sim, session = bench
     reply, _ = run(sim, session, {'op': 'routine', 'name': 'joint_deadband',
@@ -156,6 +174,31 @@ def test_gripper_pressure_stop_gives_the_pressure_of_that_moment():
     assert runner.error is None and runner.result['reason'] == 'stop'
     assert runner.result['volts']['finger_1'] == pytest.approx(0.94 + 0.4, abs=0.25)
     assert jaw.pulses[4] is None                                        # off μετά το Stop
+
+
+def test_gripper_pressure_sends_position_and_volts_for_the_live_view():
+    jaw = Jaw()
+    runner = squeeze(jaw, stop_at=18.0)
+    assert runner.samples and set(runner.samples[-1]) == {'position_deg', 'volts'}
+    assert set(runner.samples[-1]['volts']) == {'finger_1', 'finger_2'}
+
+
+def test_adc_reads_the_four_inputs_of_an_ads1115(bench):
+    sim, session = bench
+    reply = session.handle({'op': 'adc', 'channel': 2}, 0.0)
+    assert not reply['ok'] and 'αισθητήρες πίεσης' in reply['error']    # this driver has none
+
+    class Sensor:
+        def __init__(self, channel, analog_input):
+            self.value = 1.25 if analog_input == 1 else float('nan')
+
+        def read(self):
+            return self.value, 'OK' if self.value == self.value else 'NO_RESPONSE'
+
+    session.identifier.force = Sensor
+    reply = session.handle({'op': 'adc', 'channel': 2}, 0.0)
+    assert reply['ok'] and reply['result']['1'] == {'volts': 1.25, 'status': 'OK'}
+    assert reply['result']['0'] == {'volts': None, 'status': 'NO_RESPONSE'}
 
 
 def test_gripper_pressure_stops_at_the_sensor_safety_limit():

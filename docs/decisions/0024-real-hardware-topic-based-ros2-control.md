@@ -32,7 +32,7 @@
 - **Ο `arm_controller` ξεκινά μετά την πρώτη θέση του Pi.** Ο trajectory controller κρατά τη θέση που διαβάζει όταν
   ενεργοποιείται· πριν από το πρώτο `/base/joint_states` το plugin διαβάζει 0 σε όλες τις αρθρώσεις, άρα θα έστελνε
   τον βραχίονα απότομα στο μηδέν. Το launch περιμένει ένα μήνυμα (`ros2 topic echo --once`) και μετά ξεκινά τον
-  controller.
+  controller. **Δεν αρκούσε: ADR-0028** (φίλτρο εντολών, `/base/joint_commands_raw`).
 - **Αρθρώσεις που το Pi δεν οδηγεί** (σήμερα joint_3–6): μένουν στο 0 στο `/joint_states` (δεν είναι μετρημένες), και ο
   driver αγνοεί τις εντολές τους (άγνωστα ονόματα).
 - QoS: εντολές reliable (όπως ακούει το Pi), θέσεις best effort στο plugin (δέχεται τον reliable publisher του Pi).

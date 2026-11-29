@@ -29,7 +29,7 @@ def main():
     try:
         from .ros_bridge import RosBridge
 
-        bridge = RosBridge()
+        bridge = RosBridge(start=False)
     except Exception as exc:  # ROS not sourced / not available
         QtWidgets.QMessageBox.critical(None, APP_NAME, f"Δεν ήταν δυνατή η σύνδεση με το ROS 2:\n{exc}")
         return 1
@@ -37,6 +37,7 @@ def main():
     from .main_window import MainWindow
 
     window = MainWindow(bridge)
+    bridge.start()                      # only now: the window hears everything, also what is sent once
     window.show()
     sys.excepthook = lambda *exc: report_error(window, *exc)
     app.aboutToQuit.connect(bridge.shutdown)

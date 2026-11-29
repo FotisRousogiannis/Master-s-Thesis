@@ -60,3 +60,10 @@ def test_real_arm_urdf_parses():
     urdf = Path(__file__).resolve().parents[2] / "arm_description" / "urdf" / "arm.urdf.xacro"
     joints = parse_joints(xacro.process_file(str(urdf)).toxml())
     assert [j.name for j in joints] == [f"joint_{i}" for i in range(1, 7)]
+
+
+def test_only_joints_with_a_controller_are_commandable():
+    limit = '<parent link="a"/><child link="b"/><limit lower="0" upper="1" velocity="1"/></joint>'
+    joints = "".join(f'<joint name="{n}" type="revolute">{limit}' for n in ("joint_1", "gripper"))
+    control = '<ros2_control><joint name="joint_1"><command_interface name="position"/></joint></ros2_control>'
+    assert [j.name for j in parse_joints(f"<robot>{joints}{control}</robot>")] == ["joint_1"]

@@ -42,10 +42,16 @@ class JointInfo:
 def parse_joints(urdf_xml: str) -> list[JointInfo]:
     """Commandable joints of a URDF, in file order. Mimic joints follow others and are skipped."""
     robot = ET.fromstring(urdf_xml)
+    # only what ros2_control can move, if the URDF says so (the gripper is in the model but has no controller)
+    controlled = {j.get("name") for j in robot.findall("ros2_control/joint") if j.find("command_interface") is not None}
     joints = []
     for joint in robot.findall("joint"):
         kind = joint.get("type")
-        if kind not in COMMANDABLE_TYPES or joint.find("mimic") is not None:
+        if joint.get("name") == "gripper":      # parse_gripper: it has its own controller, on every hardware
+            continue
+        if kind not in COMMANDABLE_TYPES or joint.find("mimic") is not None or (
+            controlled and joint.get("name") not in controlled
+        ):
             continue
         limit = joint.find("limit")
         if kind == "continuous":
@@ -57,6 +63,27 @@ def parse_joints(urdf_xml: str) -> list[JointInfo]:
             raise ValueError(f"joint {joint.get('name')} has no positive velocity limit")
         joints.append(JointInfo(joint.get("name"), kind, lower, upper, velocity))
     return joints
+
+
+def parse_gripper(urdf_xml: str) -> JointInfo | None:
+    """The gripper's joint (ADR-0027), which has its own controller; None if it is missing."""
+    for joint in ET.fromstring(urdf_xml).findall("joint"):
+        if joint.get("name") == "gripper" and joint.get("type") == "revolute":
+            limit = joint.find("limit")
+            lower, upper, velocity = (float(limit.get(k)) for k in ("lower", "upper", "velocity"))
+            # without the margin that the URDF adds around 0–70° (from_fusion.py)
+            return JointInfo("gripper", "revolute", max(lower, 0.0), min(upper, math.radians(70.0)), velocity)
+    return None
+
+
+def limits_rad(values: dict) -> dict:
+    """{joint: (low, high) rad} from the values of arm.yaml («joints.<joint>.limits_deg»)."""
+    result = {}
+    for name, value in values.items():
+        parts = name.split(".")
+        if len(parts) == 3 and parts[0] == "joints" and parts[2] == "limits_deg" and value is not None and len(value) == 2:
+            result[parts[1]] = tuple(math.radians(v) for v in value)
+    return result
 
 
 def move_duration(

@@ -1,10 +1,13 @@
-"""Main window: five sections in a side bar, toolbar with STOP, messages strip, and the layout of the
-three windows (ADR-0016; sections instead of dockable panels: ADR-0016 supplement 2026-11-17).
+"""Main window (redesign 2026-11, mockup «Arm Studio — νέο UI»): a top bar and four tabs, one per task.
 
-    Χειρισμός          Σύστημα + Αρθρώσεις
-    Βαθμονόμηση        the calibration panel (ADR-0023) and the devices that are alive
-    Pi                 connection to the Pi
-    Για προχωρημένους  Παράμετροι, ROS 2, Εργαλεία, Log
+    top bar      logo · tabs · connection (PC — ROS 2 — Pi) · mode · Εκκίνηση / Τερματισμός · STOP
+    Κίνηση       system (windows, controllers), joints, MoveIt
+    Βαθμονόμηση  the calibration panel (ADR-0023) and the devices that are alive
+    Μετρήσεις    recording with a note, and the recordings made (ADR-0020)
+    Ρυθμίσεις    the connection with the arm as a chain of checks, and the map of the ROS 2 nodes
+    bottom       the last message, and «Όλα τα μηνύματα» (history + the log of every program)
+
+RViz and Gazebo stay separate windows, placed by the layouts (ADR-0016, ADR-0018).
 """
 
 import json
@@ -13,27 +16,34 @@ import time
 from pathlib import Path
 
 from . import APP_NAME, theme
-from .layouts import APP, PRESETS, Rect, WindowPlacer, fit_to_screens, preset_layout
-from .model import parse_joints
+from .layouts import APP, Rect, WindowPlacer, fit_to_screens, preset_layout
+from .model import limits_rad, parse_gripper, parse_joints
+from .panels.arm_view import ArmView
 from .panels.calibration_panel import CalibrationPanel
-from .panels.connection_panel import ConnectionPanel
+from .panels.connection_panel import PI_NODE, ConnectionPanel
 from .panels.devices_panel import DevicesPanel
 from .panels.graph_panel import GraphPanel
+from .panels.gripper_panel import GripperPanel
 from .panels.joints_panel import JointsPanel
+from .panels.motion_page import MotionPage
 from .panels.moveit_panel import MoveItPanel
 from .panels.log_panel import LogPanel
 from .panels.messages import MessagesStrip
+from .panels.node_map import build_map
 from .panels.parameters_panel import CALIBRATION_NODE, ParametersPanel
+from .panels.recordings_page import RecordingsPage
+from .panels.settings_page import SettingsPage
 from .panels.system_panel import SystemPanel
 from .panels.tools_panel import ToolsPanel
 from .processes import ProcessManager
 from .qt import QtCore, QtGui, QtWidgets, Qt, Signal
-from .tools import PiTarget, command_for
+from .tools import PiTarget, command_for, load_catalog
 
 SYSTEM_PROCESS = "system"
 WINDOW_PROCESSES = ("rviz", "gazebo")  # same keys as the window layouts
 RECORD_PROCESS = "record"
 TOOL_PROCESS = "tool"
+DRIVER_PROCESS = "driver"   # docker compose start / stop on the Pi, over SSH
 # What a recording keeps (ADR-0020): enough to replay the motion in RViz and plot it.
 RECORD_TOPICS = [
     "/joint_states", "/tf", "/tf_static", "/robot_description", "/diagnostics",
@@ -54,28 +64,50 @@ def data_dir() -> Path:
     return Path(os.environ.get("ARM_DATA_DIR", Path.home() / ".local" / "share" / "arm_studio"))
 
 
-class SectionBar(QtWidgets.QWidget):
-    """The side bar: one button per section (title + a line of what is in it), one checked."""
+class _Page(QtWidgets.QWidget):
+    """Holds a page in its scroll area at its minimum size or more. Without a layout on purpose: with one, the scroll
+    area asks for the height of every wrapped text (height-for-width) and pushes «Διακοπή» off the screen."""
+
+    def __init__(self, page):
+        super().__init__()
+        self._page = page
+        page.setParent(self)
+
+    def minimumSizeHint(self):
+        return self._page.minimumSizeHint()
+
+    def sizeHint(self):
+        return self._page.minimumSizeHint()
+
+    def resizeEvent(self, event):
+        self._page.setGeometry(self.rect())
+
+
+HEADER_CHAIN_WIDTH = 1450       # narrower: without the connection too (Ρυθμίσεις shows it)
+HEADER_FULL_WIDTH = 1650        # narrower: without the title and «Λειτουργία»
+
+
+class TabBar(QtWidgets.QWidget):
+    """The tabs in the top bar: one button per task, one checked."""
 
     currentRowChanged = Signal(int)
 
-    def __init__(self, sections, parent=None):
+    def __init__(self, labels, parent=None):
         super().__init__(parent)
-        self.setObjectName("section_bar")
-        self.setFixedWidth(240)
-        layout = QtWidgets.QVBoxLayout(self)
-        layout.setContentsMargins(8, 10, 8, 10)
+        self.setObjectName("nav")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        layout = QtWidgets.QHBoxLayout(self)
+        layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
         self._group = QtWidgets.QButtonGroup(self)
         self._group.setExclusive(True)
-        for i, (label, sub) in enumerate(sections):
-            button = QtWidgets.QPushButton(f"{label}\n{sub}")
-            button.setObjectName("section_button")
+        for i, label in enumerate(labels):
+            button = QtWidgets.QPushButton(label)
+            button.setObjectName("nav_tab")
             button.setCheckable(True)
             button.setToolTip(f"{label} (Ctrl+{i + 1})")
             self._group.addButton(button, i)
             layout.addWidget(button)
-        layout.addStretch(1)
         self._group.idClicked.connect(self.setCurrentRow)
         self._current = -1
 
@@ -111,6 +143,17 @@ def expected_devices(values: dict) -> list:
     return sorted(expected)
 
 
+def chain_html(states: dict, t) -> tuple[str, str]:
+    """(rich text, overall state) of the connection in the top bar: PC — ROS 2 — Pi, each green or not."""
+    parts = []
+    for i, (key, label) in enumerate((("pc", "PC"), ("ros", "ROS 2"), ("pi", "Pi"))):
+        colour = t.ok if states.get(key) else t.muted
+        line = f"<span style='color:{colour}'>&nbsp;—&nbsp;</span>" if i else ""
+        parts.append(f"{line}<span style='color:{colour}'>●&nbsp;{label}</span>")
+    on = sum(bool(states.get(k)) for k in ("pc", "ros", "pi"))
+    return "".join(parts), ("ok" if on == 3 else "warn" if on else "off")
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, bridge, processes=None, placer=None, settings_file=None):
         super().__init__()
@@ -126,21 +169,25 @@ class MainWindow(QtWidgets.QMainWindow):
         self._placed: set[str] = set()  # window ids already placed for the current targets
         self._hardware = "mock"
         self._recording = None  # path of the running recording
+        self._chain = {"pc": False, "ros": False, "pi": False}
+        self._graph = {"nodes": [], "topics": []}
 
         self.system = SystemPanel()
         self.joints = JointsPanel()
-        self.moveit = MoveItPanel()
+        self.gripper = GripperPanel()
+        self.moveit = MoveItPanel(self.gripper)
         self.devices = DevicesPanel()
-        self.parameters = ParametersPanel()
-        self.calibration = CalibrationPanel()
-        self.graph = GraphPanel(bridge.node_info)
-        self.log = LogPanel()
-        self.tools = ToolsPanel()
+        self.parameters = ParametersPanel()      # not on screen any more: the calibration edits arm.yaml
+        self.calibration = CalibrationPanel(progress_file=data_dir() / "calibration_progress.json")
+        self.graph = GraphPanel(bridge.node_info)  # not on screen: the node map replaces it
+        self.log = LogPanel()                    # in «Όλα τα μηνύματα»
+        self.tools = ToolsPanel()                # not on screen: its Pi commands run from the Connection
         self.connection = ConnectionPanel(data_dir() / "ssh")
         self.messages = MessagesStrip()
-        self._build_sections()
-        self._build_toolbar()
-        self._build_menus()
+        self._build_buttons()
+        self._build_pages()
+        self._build_header()
+        self._build_shortcuts()
         self._connect()
 
         self._place_timer = QtCore.QTimer(self)
@@ -150,49 +197,118 @@ class MainWindow(QtWidgets.QMainWindow):
         self._load_pi()
 
     # ------------------------------------------------------------------ construction
-    SECTIONS = (
-        ("run", "Χειρισμός", "σύστημα, αρθρώσεις, MoveIt"),
-        ("cal", "Βαθμονόμηση", "οδηγός, ρυθμίσεις"),
-        ("pi", "Pi", "σύνδεση με το Pi"),
-        ("adv", "Για προχωρημένους", "παράμετροι, ROS 2, log"),
+    TABS = (
+        ("run", "Κίνηση"),
+        ("cal", "Βαθμονόμηση"),
+        ("rec", "Μετρήσεις"),
+        ("set", "Ρυθμίσεις"),
     )
 
-    def _build_sections(self):
-        run = QtWidgets.QSplitter(Qt.Horizontal)
-        run.addWidget(self.system)
-        motion = QtWidgets.QWidget()                     # joints directly, or MoveIt (ADR-0025)
-        column = QtWidgets.QVBoxLayout(motion)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.addWidget(self.joints, 1)
-        column.addWidget(self.moveit)
-        run.addWidget(motion)
-        run.setStretchFactor(1, 1)
-        self.advanced = QtWidgets.QTabWidget()
-        for widget, title in ((self.parameters, "Παράμετροι"), (self.graph, "ROS 2"), (self.tools, "Εργαλεία"),
-                              (self.log, "Log")):
-            self.advanced.addTab(widget, title)
-        self.calibration.tabs.addTab(self.devices, "Συσκευές")       # what is alive: part of setting up
-        pages = {"run": run, "cal": self.calibration, "pi": self.connection, "adv": self.advanced}
+    def _build_buttons(self):
+        self.rec_button = QtWidgets.QPushButton("●  Ξεκίνα καταγραφή")
+        self.rec_button.setObjectName("rec_button")
+        self.rec_button.setCheckable(True)
+        self.rec_button.setEnabled(False)
+        self.rec_button.setToolTip("Καταγραφή (rosbag) των αρθρώσεων, του tf και των διαγνωστικών· "
+                                   "μόνο όσο τρέχει το σύστημα")
+        self.rec_button.toggled.connect(self.set_recording)
+        self.rec_button.toggled.connect(
+            lambda on: self.rec_button.setText("■  Σταμάτα καταγραφή" if on else "●  Ξεκίνα καταγραφή"))
 
+        self.stop_button = QtWidgets.QPushButton("STOP")
+        self.stop_button.setObjectName("stop_button")
+        self.stop_button.setToolTip(
+            "Ακύρωση κίνησης και κράτημα θέσης (Esc). Λογισμικό: ΔΕΝ αντικαθιστά το E-stop της τροφοδοσίας."
+        )
+        self.stop_button.clicked.connect(self._bridge.stop)
+
+    def _build_pages(self):
+        self.arm_view = ArmView()
+        box = self.system._windows["rviz"].parentWidget()        # the old group box, empty once its buttons moved
+        run = MotionPage(self.arm_view, [*self.system._windows.values(), self.system._auto_open], self.joints, self.moveit)
+        box.hide()
+        self.joints.speed = lambda: self.moveit.speed_factor
+        self.motion = run
+        self.calibration.tabs.addTab(self.devices, "Συσκευές")       # what is alive: part of setting up
+        self.recordings = RecordingsPage(self.rec_button, data_dir() / "recordings")
+        self.settings_page = SettingsPage(self.connection, system=self.system)
+        pages = {"run": run, "cal": self.calibration, "rec": self.recordings, "set": self.settings_page}
         self.stack = QtWidgets.QStackedWidget()
-        self.nav = SectionBar([(label, sub) for _key, label, sub in self.SECTIONS])
-        self._section_keys = [key for key, _label, _sub in self.SECTIONS]
+        self._section_keys = [key for key, _label in self.TABS]
         for key in self._section_keys:
-            self.stack.addWidget(pages[key])
+            # a small screen scrolls instead of cutting the window; each page by its own size
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+            scroll.setWidget(_Page(pages[key]))
+            self.stack.addWidget(scroll)
+        self.nav = TabBar([label for _key, label in self.TABS])
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         self.nav.setCurrentRow(0)
 
-        body = QtWidgets.QWidget()
-        h = QtWidgets.QHBoxLayout(body)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.addWidget(self.nav)
-        h.addWidget(self.stack, 1)
-        central = QtWidgets.QSplitter(Qt.Vertical)
-        central.addWidget(body)
-        central.addWidget(self.messages)
-        central.setStretchFactor(0, 1)
-        central.setCollapsible(0, False)
+    def _build_header(self):
+        bar = QtWidgets.QWidget()
+        bar.setObjectName("top_bar")
+        bar.setSizePolicy(QtWidgets.QSizePolicy.Ignored, QtWidgets.QSizePolicy.Fixed)   # the window may be narrower
+        bar.setAttribute(Qt.WA_StyledBackground, True)
+        row = QtWidgets.QHBoxLayout(bar)
+        row.setSizeConstraint(QtWidgets.QLayout.SetNoConstraint)
+        row.setContentsMargins(18, 10, 12, 10)
+        row.setSpacing(14)
+        logo = QtWidgets.QLabel()
+        logo.setPixmap(QtGui.QIcon(str(ICON)).pixmap(30, 30))
+        title = QtWidgets.QLabel(APP_NAME)
+        title.setObjectName("app_title")
+        row.addWidget(logo)
+        row.addWidget(title)
+        row.addSpacing(8)
+        row.addWidget(self.nav)
+        row.addStretch(1)
+        self._chain_label = QtWidgets.QLabel()
+        self._chain_label.setObjectName("chain")
+        self._chain_label.setTextFormat(Qt.RichText)
+        self._chain_label.setToolTip("Σύνδεση: σύστημα στο PC, ROS 2, driver στο Pi. Λεπτομέρειες: Ρυθμίσεις.")
+        row.addWidget(self._chain_label)
+        mode = QtWidgets.QLabel("Λειτουργία")
+        mode.setProperty("muted", True)
+        row.addWidget(mode)
+        self._header_extras = (title, mode)              # hidden on a narrow window: STOP must always fit
+        hardware_box = self.system._hardware.parentWidget()     # its old group box, empty once moved
+        self.system._hardware.setMinimumContentsLength(6)
+        self.system._hardware.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.system._hardware.setMaximumWidth(320)
+        row.addWidget(self.system._hardware, 4)
+        hardware_box.hide()
+        self.system._start.setText("Εκκίνηση")
+        self.system._stop.setText("Τερματισμός")
+        row.addWidget(self.system._start)
+        row.addWidget(self.system._stop)
+        row.addSpacing(6)
+        row.addWidget(self.stop_button)
+
+        central = QtWidgets.QWidget()
+        layout = QtWidgets.QVBoxLayout(central)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(16)
+        layout.addWidget(bar)
+        layout.addWidget(self.stack, 1)
+        layout.addWidget(self.messages)
         self.setCentralWidget(central)
+        self.setMinimumSize(1200, 560)                  # below this the header would be cut
+        self._update_chain()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        for widget in self._header_extras:
+            widget.setVisible(event.size().width() >= HEADER_FULL_WIDTH)
+        self._chain_label.setVisible(event.size().width() >= HEADER_CHAIN_WIDTH)
+
+    def _build_shortcuts(self):
+        QtWidgets.QShortcut(QtGui.QKeySequence(Qt.Key_Escape), self, activated=self._bridge.stop)
+        QtWidgets.QShortcut(QtGui.QKeySequence.Quit, self, activated=self.close)
+        for number, (key, _label) in enumerate(self.TABS, start=1):
+            QtWidgets.QShortcut(QtGui.QKeySequence(f"Ctrl+{number}"), self,
+                                activated=lambda k=key: self.show_section(k))
 
     @property
     def section(self) -> str:
@@ -201,123 +317,42 @@ class MainWindow(QtWidgets.QMainWindow):
     def show_section(self, key: str):
         self.nav.setCurrentRow(self._section_keys.index(key))
 
-    def _build_toolbar(self):
-        bar = QtWidgets.QToolBar("Κύρια")
-        bar.setObjectName("toolbar_main")
-        bar.setMovable(False)
-        bar.setFloatable(False)
-        bar.toggleViewAction().setEnabled(False)  # STOP must always be visible
-        self.addToolBar(Qt.TopToolBarArea, bar)
+    def _update_chain(self):
+        text, state = chain_html(self._chain, theme.current())
+        self._chain_label.setText(text)
+        theme.set_state(self._chain_label, state)
 
-        logo = QtWidgets.QLabel()
-        logo.setPixmap(QtGui.QIcon(str(ICON)).pixmap(36, 36))
-        bar.addWidget(logo)
-        titles = QtWidgets.QWidget()
-        tl = QtWidgets.QVBoxLayout(titles)
-        tl.setContentsMargins(0, 0, 12, 0)
-        tl.setSpacing(0)
-        title = QtWidgets.QLabel(APP_NAME)
-        title.setObjectName("app_title")
-        subtitle = QtWidgets.QLabel("Ρομποτικός βραχίονας 6 DOF")
-        subtitle.setObjectName("app_subtitle")
-        tl.addWidget(title)
-        tl.addWidget(subtitle)
-        bar.addWidget(titles)
-
-        self._system_pill = self._pill()
-        self._ros_pill = self._pill()
-        self._warn_pill = self._pill()
-        bar.addWidget(self._system_pill)
-        bar.addWidget(self._ros_pill)
-        bar.addWidget(self._warn_pill)
-        self._motion_status = QtWidgets.QLabel("")
-        self._motion_status.setProperty("muted", True)
-        bar.addWidget(self._motion_status)
-
-        spacer = QtWidgets.QWidget()
-        spacer.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
-        bar.addWidget(spacer)
-
-        self.rec_button = QtWidgets.QPushButton("●  REC")
-        self.rec_button.setObjectName("rec_button")
-        self.rec_button.setCheckable(True)
-        self.rec_button.setEnabled(False)
-        self.rec_button.setToolTip("Καταγραφή (rosbag) των αρθρώσεων, του tf και των διαγνωστικών· μόνο όσο τρέχει το σύστημα")
-        self.rec_button.toggled.connect(self.set_recording)
-        bar.addWidget(self.rec_button)
-
-        self.stop_button = QtWidgets.QPushButton("■  STOP  (Esc)")
-        self.stop_button.setObjectName("stop_button")
-        self.stop_button.setToolTip(
-            "Ακύρωση κίνησης και κράτημα θέσης. Λογισμικό — ΔΕΝ αντικαθιστά το E-stop της τροφοδοσίας."
-        )
-        self.stop_button.clicked.connect(self._bridge.stop)
-        QtWidgets.QShortcut(QtGui.QKeySequence(Qt.Key_Escape), self, activated=self._bridge.stop)
-        bar.addWidget(self.stop_button)
-        self._set_pill(self._system_pill, "off", "Σύστημα σταματημένο")
-        self._set_pill(self._ros_pill, "off", "ROS 2: —")
-        self._set_warnings(0)
-
-    def _set_warnings(self, count: int):
-        self._set_pill(self._warn_pill, "warn" if count else "ok",
-                       ("1 προειδοποίηση" if count == 1 else f"{count} προειδοποιήσεις") if count
-                       else "Καμία προειδοποίηση")
-
-    @staticmethod
-    def _pill():
-        label = QtWidgets.QLabel()
-        label.setProperty("pill", True)
-        return label
-
-    @staticmethod
-    def _set_pill(label, state, text):
-        label.setText(text)
-        if label.property("state") != state:
-            label.setProperty("state", state)
-            theme.repolish(label)
-
-    def _build_menus(self):
-        file_menu = self.menuBar().addMenu("&Αρχείο")
-        file_menu.addAction("Έξοδος", self.close, QtGui.QKeySequence.Quit)
-
-        view = self.menuBar().addMenu("&Προβολή")
-        for number, (key, label, _sub) in enumerate(self.SECTIONS, start=1):
-            view.addAction(label, lambda k=key: self.show_section(k), QtGui.QKeySequence(f"Ctrl+{number}"))
-        view.addSeparator()
-        themes = QtWidgets.QActionGroup(self)
-        for key, label in (("dark", "Σκούρο θέμα"), ("light", "Ανοιχτό θέμα")):
-            action = view.addAction(label, lambda k=key: self.set_theme(k))
-            action.setCheckable(True)
-            action.setChecked(theme.current().name == key)
-            themes.addAction(action)
-
-        self._layout_menu = self.menuBar().addMenu("&Διάταξη")
-        self._rebuild_layout_menu()
+    def show_all_messages(self):
+        """The history of messages and the full log of every program, in one window."""
+        dialog = QtWidgets.QDialog(self)
+        dialog.setWindowTitle("Όλα τα μηνύματα")
+        dialog.resize(900, 560)
+        tabs = QtWidgets.QTabWidget(dialog)
+        history = QtWidgets.QListWidget()
+        history.addItems(self.messages.texts())
+        history.scrollToBottom()
+        tabs.addTab(history, "Μηνύματα")
+        tabs.addTab(self.log, "Log όλων των προγραμμάτων")
+        QtWidgets.QVBoxLayout(dialog).addWidget(tabs)
+        dialog.finished.connect(lambda _r: self.log.setParent(None))   # the log lives on: not deleted with the dialog
+        dialog.open()
+        return dialog
 
     def _rebuild_layout_menu(self):
-        menu = self._layout_menu
-        menu.clear()
-        for key, label in PRESETS.items():
-            menu.addAction(label, lambda k=key: self.apply_preset(k))
-        saved = self._saved_layout_names()
-        if saved:
-            menu.addSeparator()
-            for name in saved:
-                menu.addAction(f"★ {name}", lambda n=name: self.load_layout(n))
-        menu.addSeparator()
-        menu.addAction("Αποθήκευση τρέχουσας διάταξης…", self._ask_save_layout)
-        delete = menu.addMenu("Διαγραφή διάταξης")
-        delete.setEnabled(bool(saved))
-        for name in saved:
-            delete.addAction(name, lambda n=name: self.delete_layout(n))
-        if not self._placer.available:
-            note = menu.addAction("(wmctrl δεν βρέθηκε: Gazebo/RViz δεν μετακινούνται)")
-            note.setEnabled(False)
+        """Layouts are kept (session, saved ones); the redesign has no menu bar to list them in."""
 
     def _connect(self):
         b = self._bridge
         b.description_received.connect(self._on_description)
         b.joint_state.connect(self.joints.set_current)
+        b.gripper_angle.connect(self.joints.set_gripper_current)
+        self.gripper.usable_changed.connect(self.joints.set_gripper_usable)
+        self.joints.gripper_requested.connect(b.send_gripper_goal)
+        b.gripper_known.connect(self.gripper.set_known)
+        b.gripper_ready.connect(self.gripper.set_ready)
+        b.gripper_status.connect(self.gripper.set_status)
+        b.gripper_status.connect(lambda text: self.messages.add("info", text))
+        self.gripper.goal_requested.connect(b.send_gripper_goal)
         b.controllers_changed.connect(self.system.set_controllers)
         b.nodes_changed.connect(self.parameters.set_nodes)
         b.nodes_changed.connect(self._on_nodes)
@@ -336,20 +371,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.calibration.apply_requested.connect(b.set_parameters_atomically)
         self.calibration.identify_requested.connect(b.identify)
         self.calibration.service_requested.connect(b.call_trigger)
+        self.calibration.restart_driver_requested.connect(lambda: self.run_driver("restart"))
         b.service_result.connect(self.calibration.show_service_result)
         b.service_result.connect(self.parameters.show_service_result)
         b.service_result.connect(lambda srv, ok, msg: self.log.append("υπηρεσία", f"{srv}: {msg}"))
         b.service_result.connect(lambda srv, ok, msg: self.messages.add("info" if ok else "error", f"{srv}: {msg}"))
         b.diagnostics.connect(self.messages.update_diagnostics)
-        self.messages.warnings_changed.connect(self._set_warnings)
+        self.messages.show_all_requested.connect(self.show_all_messages)
+        self.connection.driver_start_requested.connect(lambda: self.run_driver("start"))
+        self.connection.driver_stop_requested.connect(lambda: self.run_driver("stop"))
+        self.settings_page.theme_requested.connect(self.set_theme)
+        b.graph_changed.connect(self._on_graph)
+        self.settings_page.stack.currentChanged.connect(lambda _i: self._refresh_map())
         self.parameters.load_requested.connect(b.request_parameters)
         self.parameters.apply_requested.connect(b.set_parameters)
         self.parameters.service_requested.connect(b.call_trigger)
         b.goal_status.connect(self._on_goal_status)
         b.log.connect(lambda line: self.log.append("app", line))
         b.log.connect(lambda line: self.messages.add("info", line))
-        self.joints.goal_requested.connect(b.send_joint_goal)
-        self.moveit.move_requested.connect(b.move_with_moveit)
+        self.joints.move_requested.connect(self._move)
+        self.moveit.move_requested.connect(self._move)
         b.semantic_received.connect(self.moveit.set_semantic)
         b.moveit_status.connect(self.moveit.set_status)
         b.moveit_status.connect(lambda text: self.messages.add("info", text))
@@ -399,6 +440,29 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._processes.start(TOOL_PROCESS, program, args)
 
+    def run_driver(self, action: str):
+        """«Ξεκίνα / Σταμάτα τον driver»: docker compose start|stop on the Pi over SSH (tools.yaml)."""
+        tool = next(t for t in load_catalog() if t.id == f"driver_{action}")
+        if action in ("stop", "restart") and not self.confirm(
+                "Σταμάτημα του driver" if action == "stop" else "Επανεκκίνηση του driver",
+                "Οι παλμοί σβήνουν και τα servo δεν κρατούν: στήριξε τον βραχίονα (joint_2) πριν. Συνέχεια;"):
+            return
+        try:
+            program, args = command_for(tool, self.connection.pi, data_dir() / "ssh")
+        except ValueError as exc:
+            self.connection.driver_note(f"✖ {exc}: συμπλήρωσε διεύθυνση και χρήστη πιο κάτω.")
+            return
+        self.connection.driver_note({"start": "Ξεκινά ο driver στο Pi…", "stop": "Σταματά ο driver στο Pi…",
+                                     "restart": "Ξαναξεκινά ο driver στο Pi…"}[action])
+        self.calibration.note("info", {"start": "Ξεκινά ο driver στο Pi…", "stop": "Σταματά ο driver στο Pi…",
+                                       "restart": "Ξαναξεκινά ο driver: διαβάζει ξανά το arm.yaml…"}[action])
+        self._processes.start(DRIVER_PROCESS, program, args)
+
+    def confirm(self, title: str, text: str) -> bool:
+        answer = QtWidgets.QMessageBox.question(self, title, text,
+                                                QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.Cancel)
+        return answer == QtWidgets.QMessageBox.Yes
+
     def _save_pi(self, pi: PiTarget):
         for key in ("host", "user", "repo"):
             self._settings.setValue(f"pi/{key}", getattr(pi, key))
@@ -427,7 +491,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._bridge.log_event({"kind": "recording_start", "path": str(path), "note": note, "topics": RECORD_TOPICS})
 
     def ask_note(self):
-        """What is being tested; None = cancelled."""
+        """What is being tested (the field of the Μετρήσεις page, or asked now); None = cancelled."""
+        if self.recordings.note_text():
+            return self.recordings.note_text()
         text, ok = QtWidgets.QInputDialog.getText(self, "Καταγραφή", "Σημείωση (τι δοκιμάζεις, ρυθμίσεις):")
         return text.strip() if ok else None
 
@@ -435,6 +501,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rec_button.blockSignals(True)
         self.rec_button.setChecked(checked)
         self.rec_button.blockSignals(False)
+        self.rec_button.setText("■  Σταμάτα καταγραφή" if checked else "●  Ξεκίνα καταγραφή")
 
     def _on_process_running(self, name, running):
         if name == TOOL_PROCESS:
@@ -446,11 +513,17 @@ class MainWindow(QtWidgets.QMainWindow):
             if not running and self._recording:
                 self._bridge.log_event({"kind": "recording_stop", "path": self._recording})
                 self.log.append("app", f"Καταγραφή αποθηκεύτηκε: {self._recording}")
+                self.messages.add("ok", f"Η καταγραφή αποθηκεύτηκε: {Path(self._recording).name}")
                 self._recording = None
+                self.recordings.refresh()
+        elif name == DRIVER_PROCESS:
+            if not running:
+                self.connection.driver_note("Έγινε. Το node του Pi εμφανίζεται σε λίγα δευτερόλεπτα "
+                                            "(αλλιώς: «Όλα τα μηνύματα» → Log).")
         elif name == SYSTEM_PROCESS:
             self.system.set_running(running)
-            self._set_pill(self._system_pill, "ok" if running else "off",
-                           "Σύστημα σε λειτουργία" if running else "Σύστημα σταματημένο")
+            self._chain["pc"] = running
+            self._update_chain()
             self.messages.add("info", "Σύστημα σε λειτουργία" if running else "Σύστημα σταματημένο")
             self.rec_button.setEnabled(running)
             if not running:
@@ -461,28 +534,50 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_nodes(self, nodes):
         others = [n for n in nodes if n != "/arm_gui"]
-        self._set_pill(self._ros_pill, "ok" if others else "off", f"ROS 2: {len(others)} nodes")
+        self._chain["ros"] = bool(others)
+        self._chain["pi"] = PI_NODE in nodes
+        self.joints.set_planner("/move_group" in nodes)
+        self.moveit.set_ready("/move_group" in nodes)
+        self._update_chain()
+        self.settings_page.node_count.setText(f"{len(others)} nodes" if others else "κανένα node")
+
+    def _on_graph(self, graph):
+        self._graph = graph
+        self._refresh_map()
+
+    def _refresh_map(self):
+        """Only while the map is on screen: each node is asked what it publishes and listens to."""
+        if self.settings_page.map_shown:
+            self.settings_page.map.show_map(*build_map(self._graph["nodes"], self._bridge.node_info))
 
     def _on_parameters(self, node, params):
         """Devices we expect to hear from (arm.yaml, ADR-0023): the servos and the encoder of every
         enabled joint (the Pi reports them as servo/<servo> and encoder/<joint>)."""
         if node == CALIBRATION_NODE and not isinstance(params, str):
-            self.devices.set_expected(expected_devices({p["name"]: p["value"] for p in params}))
+            values = {p["name"]: p["value"] for p in params}
+            self.devices.set_expected(expected_devices(values))
+            self.joints.set_limits(limits_rad(values))
 
     def set_theme(self, name: str):
         theme.apply(name)
         self._settings.setValue("ui/theme", name)
         self.system.set_controllers(self.system.controllers)
+        self._update_chain()
+        self.settings_page.map._signature = None      # redraw in the new colours
+        self._refresh_map()
 
     def _on_description(self, urdf):
         try:
-            self.joints.set_joints(parse_joints(urdf))
+            self.joints.set_joints(parse_joints(urdf), parse_gripper(urdf))
         except Exception as exc:  # malformed model: report, keep running
             self.log.append("app", f"Μη έγκυρο /robot_description: {exc}")
 
+    def _move(self, goal: dict):
+        """Every move of the arm: planned, checked against the limits of arm.yaml, and only then executed."""
+        self._bridge.move_with_moveit({**goal, "limits": self.joints.limits})
+
     def _on_goal_status(self, text):
-        self._motion_status.setText(text)
-        self.joints.set_status(text)
+        self.moveit.set_status(text)
         self.log.append("κίνηση", text)
         self.messages.add("info", text)
 
@@ -571,6 +666,24 @@ class MainWindow(QtWidgets.QMainWindow):
             self._apply_layout(json.loads(raw))
         else:
             self.apply_preset("two_screens" if len(self.screens()) >= 2 else "laptop")
+        self._fit_timer = QtCore.QTimer(self, singleShot=True)  # once the window manager has placed it
+        self._fit_timer.timeout.connect(self._keep_on_screen)
+        self._fit_timer.start(400)
+
+    def _keep_on_screen(self):
+        """The whole window, with its frame, inside its screen (a saved layout may be from another one)."""
+        if self.isMaximized() or self.isFullScreen():
+            return
+        handle = self.windowHandle()
+        screen = (handle.screen() if handle else None) or QtGui.QGuiApplication.primaryScreen()
+        area, frame = screen.availableGeometry(), self.frameGeometry()
+        if area.contains(frame):
+            return
+        extra_w, extra_h = frame.width() - self.width(), frame.height() - self.height()
+        self.resize(min(self.width(), area.width() - extra_w), min(self.height(), area.height() - extra_h))
+        frame = self.frameGeometry()
+        self.move(max(area.left(), min(frame.left(), area.right() - frame.width() + 1)),
+                  max(area.top(), min(frame.top(), area.bottom() - frame.height() + 1)))
 
     def save_session(self):
         self._settings.setValue("session/last", json.dumps(self._current_layout()))

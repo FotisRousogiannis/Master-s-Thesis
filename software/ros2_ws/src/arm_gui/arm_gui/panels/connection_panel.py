@@ -1,8 +1,11 @@
-"""Connection panel: where is the arm's Raspberry Pi, and does everything work (ADR-0021)?
+"""Connection to the arm (ADR-0021), as a chain: each link needs the one before it, so the first one that
+is not green is the one to fix.
 
-Checks, from the cable up: direct cable → Pi found (arm_link UDP discovery) → link quality (arm_link ping) →
-SSH without password → ROS 2 node of the Pi.
-Network settings of the computer and the Pi are changed once, outside the app (shown here as commands).
+    Καλώδιο Ethernet → Raspberry Pi → σύνδεση UDP (arm_link ping) → SSH → driver του βραχίονα (ROS 2)
+
+The last link has «Ξεκίνα τον driver»: the container on the Pi stays stopped after `docker compose stop`
+(for teleop.py), even after a reboot (`restart: unless-stopped`), and nothing else starts it.
+Network settings of the computer and the Pi are changed once, outside the app.
 """
 
 import threading
@@ -12,28 +15,29 @@ from .. import link, theme
 from ..qt import QtCore, QtWidgets, Signal
 from ..tools import PiTarget
 
-PI_NODE = "/arm_pi_driver"  # ADR-0021 (next step)
-QUICK_PINGS = 10      # with "Εύρεση και έλεγχος"
-FULL_PINGS = 100      # with "Έλεγχος σύνδεσης"
+PI_NODE = "/arm_pi_driver"  # ADR-0021
+QUICK_PINGS = 10      # with «Βρες και έλεγξε»
+FULL_PINGS = 100      # with «Μέτρηση σύνδεσης»
 PING_TIMEOUT_S = 0.3  # per ping: well above the 0.4 ms measured on the cable, room for WiFi
-SLOW_MS = 10.0        # max RTT above this (a 100 Hz control cycle is 10 ms) -> "ασταθής"
+SLOW_MS = 10.0        # max RTT above this (a 100 Hz control cycle is 10 ms) -> «ασταθής»
 ROWS = [
     ("cable", "Καλώδιο Ethernet"),
-    ("pi", "Raspberry Pi"),
-    ("udp", "Σύνδεση (UDP)"),
-    ("ssh", "SSH (Εργαλεία)"),
-    ("ros", "ROS 2 στο Pi"),
+    ("pi", "Το Pi απαντά"),
+    ("udp", "Ποιότητα σύνδεσης"),
+    ("ssh", "SSH"),
+    ("ros", "Driver του βραχίονα"),
 ]
 SETUP_HELP = (
-    "<b>Μία φορά</b> (οδηγός: docs/setup/raspberry_pi.md)<br>"
-    "Στον υπολογιστή (τερματικό Ubuntu, όχι Docker): <code>software/launcher/pi_link.sh setup-direct</code><br>"
-    "Στο Pi, για την εύρεση και το ping: <code>bash software/arm_link/systemd/install.sh</code> "
-    "(υπηρεσία arm-link-echo, ξεκινά μόνη της)"
+    "Μία φορά (οδηγός: docs/setup/raspberry_pi.md). Στον υπολογιστή: "
+    "<code>software/launcher/pi_link.sh setup-direct</code>. Στο Pi: "
+    "<code>bash software/arm_link/systemd/install.sh</code>"
 )
 
 
 class ConnectionPanel(QtWidgets.QWidget):
     pi_changed = Signal(object)  # PiTarget
+    driver_start_requested = Signal()
+    driver_stop_requested = Signal()
     _done = Signal(object, object)  # callback, result: back to the GUI thread
 
     def __init__(self, ssh_dir: Path, parent=None):
@@ -42,51 +46,105 @@ class ConnectionPanel(QtWidgets.QWidget):
         self._pi = PiTarget()
         self._run_async = True  # tests run the checks inline
         self._done.connect(lambda callback, result: callback(result))
-        layout = QtWidgets.QVBoxLayout(self)
 
-        target = QtWidgets.QGroupBox("Raspberry Pi")
-        form = QtWidgets.QGridLayout(target)
+        card = QtWidgets.QFrame()
+        card.setProperty("card", True)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(card)
+        layout = QtWidgets.QVBoxLayout(card)
+        layout.setContentsMargins(24, 22, 24, 22)
+        layout.setSpacing(14)
+
+        title = QtWidgets.QLabel("Σύνδεση με τον βραχίονα")
+        title.setProperty("heading", "1")
+        sub = QtWidgets.QLabel("Κάθε κρίκος χρειάζεται τον προηγούμενο. Ο πρώτος που δεν είναι πράσινος "
+                               "είναι αυτός που φταίει.")
+        sub.setProperty("muted", True)
+        sub.setWordWrap(True)
+        layout.addWidget(title)
+        layout.addWidget(sub)
+
+        chain = QtWidgets.QGridLayout()
+        chain.setHorizontalSpacing(14)
+        chain.setVerticalSpacing(0)
+        self._dots, self._rails, self._pills, self._texts = {}, {}, {}, {}
+        for i, (key, label) in enumerate(ROWS):
+            row = 2 * i
+            dot = QtWidgets.QLabel()
+            dot.setProperty("dot", True)
+            name = QtWidgets.QLabel(label)
+            name.setProperty("heading", "3")
+            text = QtWidgets.QLabel()
+            text.setWordWrap(True)
+            text.setProperty("muted", True)
+            text.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+            pill = QtWidgets.QLabel()
+            pill.setProperty("pill", True)
+            words = QtWidgets.QVBoxLayout()
+            words.setSpacing(2)
+            words.setContentsMargins(0, 10, 0, 10)
+            words.addWidget(name)
+            words.addWidget(text)
+            chain.addWidget(dot, row, 0, QtCore.Qt.AlignHCenter | QtCore.Qt.AlignVCenter)
+            chain.addLayout(words, row, 1)
+            chain.addWidget(pill, row, 2, QtCore.Qt.AlignVCenter)
+            if i < len(ROWS) - 1:
+                rail = QtWidgets.QFrame()
+                rail.setProperty("rail", True)
+                rail.setFixedHeight(10)
+                chain.addWidget(rail, row + 1, 0, QtCore.Qt.AlignHCenter)
+                self._rails[key] = rail
+            self._dots[key], self._pills[key], self._texts[key] = dot, pill, text
+        chain.setColumnStretch(1, 1)
+        chain.setColumnMinimumWidth(0, 22)
+        self._driver_start = QtWidgets.QPushButton("Ξεκίνα τον driver")
+        self._driver_start.setProperty("primary", True)
+        self._driver_start.setToolTip("docker compose start στο Pi, μέσω SSH")
+        self._driver_start.clicked.connect(self.driver_start_requested.emit)
+        chain.addWidget(self._driver_start, 2 * (len(ROWS) - 1), 3, QtCore.Qt.AlignVCenter)
+        layout.addLayout(chain)
+
+        line = QtWidgets.QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background: {theme.current().border};")
+        layout.addWidget(line)
+
+        form = QtWidgets.QHBoxLayout()
+        form.setSpacing(10)
         self._host = QtWidgets.QLineEdit(self._pi.host)
-        self._host.setPlaceholderText("κενό: το βρίσκει η «Εύρεση» · ή γράψε τη διεύθυνση")
+        self._host.setPlaceholderText("κενό: το βρίσκει η «Βρες το Pi»")
         self._user = QtWidgets.QLineEdit()
         self._user.setPlaceholderText("χρήστης στο Pi")
         self._repo = QtWidgets.QLineEdit(self._pi.repo)
         self._repo.setToolTip("Φάκελος του repo στο Pi (σχετικά με το home ή απόλυτος)")
-        for row, (label, w) in enumerate((("Host", self._host), ("Χρήστης", self._user), ("Repo", self._repo))):
-            form.addWidget(QtWidgets.QLabel(label), row, 0)
-            form.addWidget(w, row, 1)
-            w.editingFinished.connect(self._on_edited)
-        layout.addWidget(target)
-
-        status = QtWidgets.QGroupBox("Κατάσταση")
-        grid = QtWidgets.QGridLayout(status)
-        self._pills, self._texts = {}, {}
-        for row, (key, label) in enumerate(ROWS):
-            pill = QtWidgets.QLabel()
-            pill.setProperty("pill", True)
-            text = QtWidgets.QLabel()
-            text.setWordWrap(True)
-            text.setProperty("muted", True)
-            grid.addWidget(QtWidgets.QLabel(label), row, 0)
-            grid.addWidget(pill, row, 1)
-            grid.addWidget(text, row, 2)
-            grid.setColumnStretch(2, 1)
-            self._pills[key], self._texts[key] = pill, text
-        layout.addWidget(status)
+        for label, widget, stretch in (("Διεύθυνση", self._host, 3), ("Χρήστης", self._user, 2),
+                                       ("Repo", self._repo, 3)):
+            box = QtWidgets.QVBoxLayout()
+            box.setSpacing(6)
+            caption = QtWidgets.QLabel(label)
+            caption.setProperty("muted", True)
+            box.addWidget(caption)
+            box.addWidget(widget)
+            form.addLayout(box, stretch)
+            widget.editingFinished.connect(self._on_edited)
+        layout.addLayout(form)
 
         buttons = QtWidgets.QHBoxLayout()
-        self._find = QtWidgets.QPushButton("Εύρεση και έλεγχος")
+        self._find = QtWidgets.QPushButton("Βρες το Pi και έλεγξε")
         self._find.setProperty("primary", True)
         self._find.clicked.connect(self.check_all)
-        self._measure = QtWidgets.QPushButton("Έλεγχος σύνδεσης")
+        self._measure = QtWidgets.QPushButton("Μέτρηση σύνδεσης")
         self._measure.setToolTip(f"{FULL_PINGS} ping UDP προς το Pi: απώλειες, χρόνος πήγαινε-έλα, jitter")
         self._measure.clicked.connect(self.measure)
-        self._key = QtWidgets.QPushButton("Ρύθμιση κλειδιού SSH…")
+        self._key = QtWidgets.QPushButton("Κλειδί SSH…")
         self._key.setToolTip("Μία φορά: ζητά τον κωδικό του χρήστη στο Pi και μετά δεν τον ξαναζητά")
         self._key.clicked.connect(self.setup_key)
-        buttons.addWidget(self._find)
-        buttons.addWidget(self._measure)
-        buttons.addWidget(self._key)
+        self._driver_stop = QtWidgets.QPushButton("Σταμάτα τον driver για το teleop")
+        self._driver_stop.setToolTip("docker compose stop στο Pi: ελευθερώνει το I²C για τα εργαλεία του πάγκου")
+        self._driver_stop.clicked.connect(self.driver_stop_requested.emit)
+        for b in (self._find, self._measure, self._key, self._driver_stop):
+            buttons.addWidget(b)
         buttons.addStretch(1)
         layout.addLayout(buttons)
 
@@ -114,9 +172,15 @@ class ConnectionPanel(QtWidgets.QWidget):
 
     def set_nodes(self, nodes):
         if PI_NODE in nodes:
-            self._set("ros", "ok", "τρέχει", PI_NODE)
+            self._set("ros", "ok", "τρέχει", f"{PI_NODE}: το PC και το Pi βλέπουν το ένα το άλλο")
         else:
-            self._set("ros", "off", "όχι", f"δεν βλέπω το {PI_NODE} (το node του Pi είναι το επόμενο βήμα)")
+            self._set("ros", "warn", "σβηστός",
+                      "Δεν φαίνεται το node του Pi. Μάλλον σταμάτησε για το teleop: «Ξεκίνα τον driver».")
+        self._driver_start.setVisible(PI_NODE not in nodes)
+
+    def driver_note(self, text: str):
+        """Result of «Ξεκίνα / Σταμάτα τον driver» (the node itself shows up within a few seconds)."""
+        self._texts["ros"].setText(text)
 
     # ------------------------------------------------------------------ actions
     def check_all(self):
@@ -137,7 +201,7 @@ class ConnectionPanel(QtWidgets.QWidget):
     def measure(self):
         host = self._pi.host
         if not host:
-            self._set("udp", "warn", "λείπει", "πάτα πρώτα «Εύρεση και έλεγχος» ή γράψε τον host")
+            self._set("udp", "warn", "λείπει", "Πάτα πρώτα «Βρες το Pi και έλεγξε» ή γράψε τη διεύθυνση.")
             return
         self._measure.setEnabled(False)
         self._set("udp", "off", "…", f"{FULL_PINGS} ping προς {host}")
@@ -145,7 +209,7 @@ class ConnectionPanel(QtWidgets.QWidget):
 
     def setup_key(self):
         if not (self._pi.host and self._pi.user):
-            self._set("ssh", "warn", "λείπει", "συμπλήρωσε host και χρήστη")
+            self._set("ssh", "warn", "λείπει", "Συμπλήρωσε διεύθυνση και χρήστη.")
             return
         password = self.ask_password()
         if password is None:
@@ -172,14 +236,14 @@ class ConnectionPanel(QtWidgets.QWidget):
         cable, tried, found, how, quality, ssh = result
         self._find.setEnabled(True)
         if cable:
-            self._set("cable", "ok", "ενεργό", f"αυτός ο υπολογιστής είναι {link.PC_DIRECT}")
+            self._set("cable", "ok", "ενεργό", f"Αυτός ο υπολογιστής είναι {link.PC_DIRECT} στο καλώδιο.")
         else:
-            self._set("cable", "off", "όχι", "καλώδιο αποσυνδεδεμένο ή δεν έγινε το pi_link.sh setup-direct")
+            self._set("cable", "off", "όχι", "Καλώδιο αποσυνδεδεμένο, ή δεν έγινε το pi_link.sh setup-direct.")
         if not found:
             where = f"{tried}, " if tried else ""
             detail = f" ({how})" if how else ""
             self._set("pi", "warn", "δεν βρέθηκε",
-                      f"δοκιμάστηκαν: {where}εύρεση UDP σε όλα τα δίκτυα, {link.PI_DIRECT}, "
+                      f"Δοκιμάστηκαν: {where}εύρεση UDP σε όλα τα δίκτυα, {link.PI_DIRECT}, "
                       f"{link.PI_NAME}.local{detail}")
             self._set("udp", "off", "—", "χωρίς Pi")
             self._set("ssh", "off", "—", "χωρίς Pi")
@@ -190,7 +254,7 @@ class ConnectionPanel(QtWidgets.QWidget):
             self._host.setText(found)
             self._on_edited()
         if ssh is None:
-            self._set("ssh", "warn", "λείπει", "συμπλήρωσε τον χρήστη του Pi")
+            self._set("ssh", "warn", "λείπει", "Συμπλήρωσε τον χρήστη του Pi.")
         else:
             ok, message = ssh
             self._set("ssh", "ok" if ok else "warn", "εντάξει" if ok else "όχι", message)
@@ -209,8 +273,8 @@ class ConnectionPanel(QtWidgets.QWidget):
             self._set("udp", "warn", "δεν απαντά",
                       f"0/{stats.sent_count} απαντήσεις: τρέχει η υπηρεσία arm-link-echo στο Pi;")
             return
-        text = (f"{stats.loss_percent:.0f} % απώλειες ({received}/{stats.sent_count}) · "
-                f"RTT {stats.avg_ms:.2f} ms (max {stats.max_ms:.2f}) · jitter {stats.jitter_ms:.2f} ms")
+        text = (f"{stats.loss_percent:.0f} % απώλειες ({received}/{stats.sent_count}), "
+                f"RTT {stats.avg_ms:.2f} ms (max {stats.max_ms:.2f}), jitter {stats.jitter_ms:.2f} ms")
         good = stats.loss_percent == 0 and stats.max_ms < SLOW_MS
         self._set("udp", "ok" if good else "warn", "καλή" if good else "ασταθής", text)
 
@@ -226,7 +290,8 @@ class ConnectionPanel(QtWidgets.QWidget):
     def _set(self, key, state, pill_text, text):
         pill = self._pills[key]
         pill.setText(pill_text)
-        if pill.property("state") != state:
-            pill.setProperty("state", state)
-            theme.repolish(pill)
+        theme.set_state(pill, state)
+        theme.set_state(self._dots[key], state if state in ("ok", "warn") else "off")
+        if key in self._rails:
+            theme.set_state(self._rails[key], "ok" if state == "ok" else "off")
         self._texts[key].setText(text)

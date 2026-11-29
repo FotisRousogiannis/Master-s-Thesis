@@ -25,6 +25,8 @@ class SystemPanel(QtWidgets.QWidget):
         hw_box = QtWidgets.QGroupBox("Υλικό")
         hw_layout = QtWidgets.QVBoxLayout(hw_box)
         self._hardware = QtWidgets.QComboBox()
+        self._hardware.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self._hardware.setMinimumContentsLength(16)
         for key, label, available in HARDWARE:
             self._hardware.addItem(label, key)
             self._hardware.model().item(self._hardware.count() - 1).setEnabled(available)

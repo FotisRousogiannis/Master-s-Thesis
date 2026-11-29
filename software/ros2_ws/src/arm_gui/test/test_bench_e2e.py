@@ -25,7 +25,8 @@ DT = 0.02
 
 
 @pytest.fixture
-def rig(app):
+def rig(app, tmp_path, monkeypatch):
+    monkeypatch.setenv("ARM_DATA_DIR", str(tmp_path / "data"))
     from arm_calibration import arm_config
     from arm_gui.main_window import MainWindow
     from arm_pi_driver import arm_file
@@ -93,7 +94,8 @@ def test_servo_and_joint_deadbands(rig):
 
 def test_arrows_move_and_stop_when_released(rig):
     panel, sim, pump = rig
-    panel.hold("pitch", 1)                                        # joint_2
+    panel.select_joint("joint_2")
+    panel.hold_joint(1)
     for _ in range(10):
         panel._send_drive()
         pump(0.1)

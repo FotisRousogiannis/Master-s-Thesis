@@ -88,6 +88,11 @@ class Bench:
         self.changes = {}                # {parameter: value} waiting for «Σωστό · αποθήκευση»
         self.summary = []                # what the last procedure found, line by line
         self.identified = {}             # {joint: (channel, moved deg)} of the last [6]
+        self.samples = {}                # {servo: [{'pulse_us', 'moved_deg', 'direction'}]} of [10], live
+        self.found = None                # {mux channel: {'raw_deg', 'status'}} of the encoders the last scan found
+        self.ads_found = []              # mux channels where the last scan found an ADS1115 (pressure sensors)
+        self.adc = {}                    # {mux channel: {input 0–3: {'volts', 'status'}}} of the last «adc»
+        self.results = {}                # {name: result} of the last procedure, as the Pi gave them
         self._queue, self._current = [], None
         self._next_id = 1
         self._results = {}
@@ -163,7 +168,7 @@ class Bench:
 
     def _start(self, name: str, steps: list) -> dict:
         """Run the routines one after the other: steps = [(label, request)]."""
-        self.changes, self.summary, self._results = {}, [], {}
+        self.changes, self.summary, self._results, self.samples = {}, [], {}, {}
         self.running, self._queue = name, list(steps)
         return self._pop()
 
@@ -216,6 +221,9 @@ class Bench:
         if op == "progress":
             self.log.append(("info", f"  {self._current}: {reply['result']}"))
             return []
+        if op == "sample":                                    # one step of [10], for the graph
+            self.samples.setdefault(self._current, []).append(reply["result"])
+            return []
         if not reply.get("ok"):
             self.log.append(("error", reply.get("error", "σφάλμα")))
             if op in ("routine", "drive"):
@@ -223,19 +231,37 @@ class Bench:
             return []
         if op == "scan":
             self._scan(reply["result"])
+        if op == "adc":
+            self.adc[getattr(self, "_adc_channel", None)] = {int(k): v for k, v in reply["result"].items()}
         if op == "routine" and isinstance(reply.get("result"), str):
             return []                                         # the Pi's «started»: wait for the result
         if op == "routine" and self.running is None:
             return []                                         # stopped meanwhile: nothing to finish
         if op == "routine":
             self._results[self._current] = reply["result"]
+            self.results = dict(self._results)
             follow = self._pop()
             if follow is not None:
                 return [follow]
             self._finish()
         return []
 
+    def encoders_found(self) -> list:
+        """The encoders of the last scan, each with who has it in the file:
+        [(channel, reading, joint or None)], free ones first. None: no scan yet."""
+        if self.found is None:
+            return None
+        rows = [(ch, reading, self.owner_of(ch)) for ch, reading in sorted(self.found.items())]
+        return sorted(rows, key=lambda r: (r[2] is not None, r[0]))
+
+    def read_adc(self, channel: int) -> dict:
+        """The four inputs of the ADS1115 on this mux channel: which one is each ZD10."""
+        self._adc_channel = channel
+        return self._request({"op": "adc", "channel": channel})
+
     def _scan(self, result: dict) -> None:
+        self.found = {int(ch): entry["encoder"] for ch, entry in result.items() if entry.get("encoder")}
+        self.ads_found = sorted(int(ch) for ch, entry in result.items() if "ADS1115" in entry.get("devices", []))
         for ch, entry in sorted(result.items(), key=lambda kv: int(kv[0])):
             devices = ", ".join(entry["devices"]) or "τίποτα"
             reading = entry.get("encoder")

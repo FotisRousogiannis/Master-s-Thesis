@@ -29,6 +29,22 @@ tools:
     description: >-
       Ξαναξεκινά το arm_pi_driver (π.χ. μετά από αλλαγή καναλιού). Τα servo σταματούν όσο ξεκινά,
       μετά φρενάρουν μέχρι την επόμενη εντολή.
+  - id: driver_start
+    group: Raspberry Pi
+    name: Εκκίνηση του driver
+    where: pi
+    command: cd software/pi/docker && docker compose start
+    description: >-
+      Ξεκινά το container arm-pi όταν έμεινε σταματημένο (μετά το teleop· με restart unless-stopped
+      δεν ξεκινά μόνο του ούτε μετά από reboot). Κουμπί «Ξεκίνα τον driver» στη Σύνδεση.
+  - id: driver_stop
+    group: Raspberry Pi
+    name: Σταμάτημα του driver (για το teleop)
+    where: pi
+    command: cd software/pi/docker && docker compose stop
+    description: >-
+      Σταματά το arm-pi ώστε τα εργαλεία του πάγκου (teleop.py) να έχουν το I²C. Οι παλμοί σβήνουν:
+      τα servo δεν κρατούν, στήριξε τον βραχίονα πριν.
 
   - id: controllers
     group: ROS 2

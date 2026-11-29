@@ -5,6 +5,7 @@ moveit_controller_manager: moveit_simple_controller_manager/MoveItSimpleControll
 moveit_simple_controller_manager:
   controller_names:
     - arm_controller
+    - gripper_controller
   arm_controller:
     type: FollowJointTrajectory
     action_ns: follow_joint_trajectory
@@ -16,6 +17,13 @@ moveit_simple_controller_manager:
       - joint_4
       - joint_5
       - joint_6
+  gripper_controller:                       # arm_bringup/scripts/gripper_controller.py (ADR-0027, 0035)
+    type: GripperCommand
+    action_ns: gripper_cmd
+    default: true
+    allow_stalling: true                    # stopping on an object is success
+    joints:
+      - gripper
 
 trajectory_execution:
   allowed_execution_duration_scaling: 1.5   # slow servos: be patient before calling a plan failed

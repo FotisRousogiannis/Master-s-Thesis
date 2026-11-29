@@ -4,7 +4,7 @@ project(arm_description)
 find_package(ament_cmake REQUIRED)
 
 install(
-  DIRECTORY urdf launch rviz meshes_collision
+  DIRECTORY urdf launch rviz meshes_collision meshes_physics
   DESTINATION share/${PROJECT_NAME}
 )
 

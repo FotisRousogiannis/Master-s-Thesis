@@ -27,47 +27,71 @@
     <joint name="joint_6" value="0"/>
   </group_state>
 
-  <!-- No <end_effector> yet: it must name a group of its own (the gripper), which the model does not
-       have. Pointing it at "arm" gives «Could not identify parent group» (move_group, 2026-11-24). -->
+  <!-- The gripper is the end effector: a group of its own, moved by gripper_controller (docs/decisions/0027). Its other
+       joints mimic «gripper». Not part of «arm»: moving the arm never needs the gripper. -->
+  <group name="gripper">
+    <joint name="gripper"/>
+    <link name="finger_1_shaft_down"/>
+    <link name="finger_1_shaft_up"/>
+    <link name="finger_1"/>
+    <link name="finger_2_shaft_down"/>
+    <link name="finger_2_shaft_up"/>
+    <link name="finger_2"/>
+  </group>
+  <!-- Both together, so that RViz lists all the joints at once. Arm Studio uses «arm»: with this one every move also
+       needs the gripper, which on the real arm refuses until the Pi measures it. -->
+  <group name="arm_and_gripper">
+    <group name="arm"/>
+    <group name="gripper"/>
+  </group>
+
+  <group_state name="closed" group="gripper">
+    <joint name="gripper" value="0"/>
+  </group_state>
+  <group_state name="open" group="gripper">
+    <joint name="gripper" value="1.2217"/>
+  </group_state>
+  <end_effector name="end_effector" parent_link="tool0" group="gripper" parent_group="arm"/>
+
   <virtual_joint name="fixed_base" type="fixed" parent_frame="world" child_link="world"/>
 
   <!-- Skipped pairs (docs/decisions/0025, 0026):
        * Adjacent: neighbours along the arm, they touch at every joint by construction;
-       * Rigid: the gripper is fixed to link_6 for now (its joints come later), so its parts never move against
-         each other or the flange. Checked with the Fusion meshes at the zero pose (2026-11-24): these are the
-         only pairs in contact. Every other pair can really collide, so it stays checked. -->
+       * Gripper: link_6 and the gripper's parts among themselves. The linkage touches at its pivots by construction,
+         and it stays in front of the flange over its whole travel. Against every other link it stays checked. -->
+  <disable_collisions link1="base_link" link2="table" reason="Adjacent"/>
   <disable_collisions link1="base_link" link2="link_1" reason="Adjacent"/>
   <disable_collisions link1="link_1" link2="link_2" reason="Adjacent"/>
   <disable_collisions link1="link_2" link2="link_3" reason="Adjacent"/>
   <disable_collisions link1="link_3" link2="link_4" reason="Adjacent"/>
   <disable_collisions link1="link_4" link2="link_5" reason="Adjacent"/>
   <disable_collisions link1="link_5" link2="link_6" reason="Adjacent"/>
-  <disable_collisions link1="link_6" link2="gripper_base" reason="Rigid"/>
-  <disable_collisions link1="link_6" link2="finger_1" reason="Rigid"/>
-  <disable_collisions link1="link_6" link2="finger_1_shaft_down" reason="Rigid"/>
-  <disable_collisions link1="link_6" link2="finger_1_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="link_6" link2="finger_2" reason="Rigid"/>
-  <disable_collisions link1="link_6" link2="finger_2_shaft_down" reason="Rigid"/>
-  <disable_collisions link1="link_6" link2="finger_2_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="gripper_base" link2="finger_1" reason="Rigid"/>
-  <disable_collisions link1="gripper_base" link2="finger_1_shaft_down" reason="Rigid"/>
-  <disable_collisions link1="gripper_base" link2="finger_1_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="gripper_base" link2="finger_2" reason="Rigid"/>
-  <disable_collisions link1="gripper_base" link2="finger_2_shaft_down" reason="Rigid"/>
-  <disable_collisions link1="gripper_base" link2="finger_2_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="finger_1" link2="finger_1_shaft_down" reason="Rigid"/>
-  <disable_collisions link1="finger_1" link2="finger_1_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="finger_1" link2="finger_2" reason="Rigid"/>
-  <disable_collisions link1="finger_1" link2="finger_2_shaft_down" reason="Rigid"/>
-  <disable_collisions link1="finger_1" link2="finger_2_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="finger_1_shaft_down" link2="finger_1_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="finger_1_shaft_down" link2="finger_2" reason="Rigid"/>
-  <disable_collisions link1="finger_1_shaft_down" link2="finger_2_shaft_down" reason="Rigid"/>
-  <disable_collisions link1="finger_1_shaft_down" link2="finger_2_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="finger_1_shaft_up" link2="finger_2" reason="Rigid"/>
-  <disable_collisions link1="finger_1_shaft_up" link2="finger_2_shaft_down" reason="Rigid"/>
-  <disable_collisions link1="finger_1_shaft_up" link2="finger_2_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="finger_2" link2="finger_2_shaft_down" reason="Rigid"/>
-  <disable_collisions link1="finger_2" link2="finger_2_shaft_up" reason="Rigid"/>
-  <disable_collisions link1="finger_2_shaft_down" link2="finger_2_shaft_up" reason="Rigid"/>
+  <disable_collisions link1="link_6" link2="gripper_base" reason="Gripper"/>
+  <disable_collisions link1="link_6" link2="finger_1" reason="Gripper"/>
+  <disable_collisions link1="link_6" link2="finger_1_shaft_down" reason="Gripper"/>
+  <disable_collisions link1="link_6" link2="finger_1_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="link_6" link2="finger_2" reason="Gripper"/>
+  <disable_collisions link1="link_6" link2="finger_2_shaft_down" reason="Gripper"/>
+  <disable_collisions link1="link_6" link2="finger_2_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="gripper_base" link2="finger_1" reason="Gripper"/>
+  <disable_collisions link1="gripper_base" link2="finger_1_shaft_down" reason="Gripper"/>
+  <disable_collisions link1="gripper_base" link2="finger_1_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="gripper_base" link2="finger_2" reason="Gripper"/>
+  <disable_collisions link1="gripper_base" link2="finger_2_shaft_down" reason="Gripper"/>
+  <disable_collisions link1="gripper_base" link2="finger_2_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="finger_1" link2="finger_1_shaft_down" reason="Gripper"/>
+  <disable_collisions link1="finger_1" link2="finger_1_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="finger_1" link2="finger_2" reason="Gripper"/>
+  <disable_collisions link1="finger_1" link2="finger_2_shaft_down" reason="Gripper"/>
+  <disable_collisions link1="finger_1" link2="finger_2_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="finger_1_shaft_down" link2="finger_1_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="finger_1_shaft_down" link2="finger_2" reason="Gripper"/>
+  <disable_collisions link1="finger_1_shaft_down" link2="finger_2_shaft_down" reason="Gripper"/>
+  <disable_collisions link1="finger_1_shaft_down" link2="finger_2_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="finger_1_shaft_up" link2="finger_2" reason="Gripper"/>
+  <disable_collisions link1="finger_1_shaft_up" link2="finger_2_shaft_down" reason="Gripper"/>
+  <disable_collisions link1="finger_1_shaft_up" link2="finger_2_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="finger_2" link2="finger_2_shaft_down" reason="Gripper"/>
+  <disable_collisions link1="finger_2" link2="finger_2_shaft_up" reason="Gripper"/>
+  <disable_collisions link1="finger_2_shaft_down" link2="finger_2_shaft_up" reason="Gripper"/>
 </robot>

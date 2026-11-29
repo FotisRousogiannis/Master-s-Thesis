@@ -1,0 +1,6 @@
+# The Pilz planner asks for these even for PTP, which does not use them (straight in the joints): NOT measured.
+cartesian_limits:
+  max_trans_vel: 0.1
+  max_trans_acc: 0.2
+  max_trans_dec: -0.2
+  max_rot_vel: 0.3

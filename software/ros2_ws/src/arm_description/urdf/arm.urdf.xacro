@@ -7,7 +7,8 @@
   the system needs around it: the world anchor, the tool frame and the ros2_control block.
 
   Zero pose: the exported pose, arm vertical. Joints are the LOGICAL joints of the arm; differential
-  mechanisms are resolved by the controller (Pi / ESP32), not in the URDF. The gripper is fixed for now.
+  mechanisms are resolved by the controller (Pi / ESP32), not in the URDF. The gripper is
+  one joint («gripper», 0 = closed) that the rest of its linkage mimics.
 -->
 <robot name="robotic_arm" xmlns:xacro="http://www.ros.org/wiki/xacro">
 
@@ -16,9 +17,25 @@
   <xacro:arg name="hardware" default="mock"/>
   <xacro:arg name="controllers_file" default=""/>
 
-  <!-- Velocity: servo 300 deg/s through a 1:36 reduction ~ 8.3 deg/s (docs/BOM). Effort: not measured. -->
-  <xacro:property name="joint_velocity" value="0.145"/>
-  <xacro:property name="joint_effort"   value="60.0"/>
+  <!-- Drives (Fotis, 2026-11-28). Every servo: 40 kg·cm stall = 3.92 N·m; 300 deg/s (docs/BOM, not measured).
+         joint_1, joint_2   differential, 2 servos, each 1:36
+         joint_3            2 mirrored servos, each 1:36
+         joint_4            2 opposite servos, each 1:16
+         joint_5, joint_6   differential, 2 servos, each 1:16
+       Torque = 2 servos × stall × ratio × usable: 282 N·m (1:36) and 126 N·m (1:16) ideal. «usable» covers the gears'
+       losses and that a servo cannot hold its stall torque: an ASSUMPTION, not measured.
+       The two joints of a differential SHARE the two servos: |torque a| + |torque b| stays under the same total, and so
+       do the speeds. A URDF cannot say that: each joint has what it gets when the other one needs nothing. -->
+  <xacro:property name="servo_torque"   value="${40 * 9.80665 / 100}"/>
+  <xacro:property name="servo_speed"    value="${300 * 3.14159265 / 180}"/>
+  <xacro:property name="usable"         value="0.5"/>
+  <xacro:property name="base_effort"    value="${2 * servo_torque * 36 * usable}"/>
+  <xacro:property name="wrist_effort"   value="${2 * servo_torque * 16 * usable}"/>
+  <xacro:property name="base_velocity"  value="${servo_speed / 36}"/>
+  <xacro:property name="wrist_velocity" value="${servo_speed / 16}"/>
+  <!-- The gripper: 1 servo, about 1:6 (Fotis, 2026-11-28: approximate). -->
+  <xacro:property name="gripper_effort"   value="${servo_torque * 6 * usable}"/>
+  <xacro:property name="gripper_velocity" value="${servo_speed / 6}"/>
 
   <!-- Simulation only (Gazebo): the servos turn through a 1:36 reduction and do not back-drive, so a joint
        holds where it is without power. Modelled as joint friction; otherwise the arm falls over in the seconds
@@ -27,30 +44,77 @@
   <xacro:property name="joint_friction" value="${10.0 if hw == 'gazebo' else 0.0}"/>
   <xacro:property name="joint_damping"  value="${1.0 if hw == 'gazebo' else 0.0}"/>
 
-  <material name="arm_grey"><color rgba="0.6 0.6 0.6 1.0"/></material>
-  <material name="arm_orange"><color rgba="0.9 0.45 0.1 1.0"/></material>
+  <!-- The gripper's small joints: the friction of the arm's reduction would be as strong as its motor. ESTIMATES. -->
+  <xacro:property name="gripper_friction" value="${0.05 if hw == 'gazebo' else 0.0}"/>
+  <xacro:property name="gripper_damping"  value="${0.05 if hw == 'gazebo' else 0.0}"/>
+
+  <!-- physics:=true (only what Gazebo simulates, arm_bringup): convex shapes instead of the precise collision meshes, and
+       none for the base (docs/decisions/0033). MoveIt always has the precise ones, also next to Gazebo. -->
+  <xacro:arg name="physics" default="false"/>
+  <xacro:property name="physics" value="${str('$(arg physics)').lower() == 'true'}"/>
+  <xacro:property name="collision_meshes" value="${'meshes_physics' if physics else 'meshes_collision'}"/>
 
   <xacro:include filename="arm_model.xacro"/>
   <xacro:include filename="arm.ros2_control.xacro"/>
+
+  <xacro:property name="base_foot" value="-0.02"/>       <!-- the bottom of the base (BASE-v7.stl) -->
 
   <!-- World anchor so the model can be fixed in simulation. -->
   <link name="world"/>
   <joint name="world_to_base" type="fixed">
     <parent link="world"/>
     <child link="base_link"/>
-    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <!-- Fusion's origin is 20 mm above the foot of the base (BASE-v7.stl: -20…+10 mm): z = 0 of the world is the surface
+         it stands on. Without this it was sunk in the ground, in RViz and in Gazebo's physics (docs/decisions/0033). -->
+    <origin xyz="0 0 ${-base_foot}" rpy="0 0 0"/>
   </joint>
 
   <xacro:arm_model/>
 
-  <!-- Tool frame on the axis of joint_6 (ROS-Industrial convention: z out of the flange). The point
-       between the fingers (TCP) is added with the gripper's own joints. -->
+  <!-- The surface the base stands on, for MoveIt's collision check (docs/decisions/0030). Its size and the space around
+       it are not measured: it reaches further than the arm in every direction. Not in Gazebo's physics (table:=false),
+       where the world has its own ground. -->
+  <xacro:arg name="table" default="true"/>
+  <xacro:property name="table_size"   value="3.0"/>
+  <xacro:property name="table_top"    value="${base_foot}"/>
+  <xacro:property name="table_margin" value="0.01"/>     <!-- kept clear above it: ESTIMATE -->
+  <xacro:if value="$(arg table)">
+    <link name="table">
+      <visual>
+        <origin xyz="0 0 ${table_top - 0.005}"/>
+        <geometry><box size="${table_size} ${table_size} 0.01"/></geometry>
+        <material name="table_colour"><color rgba="0.35 0.38 0.42 0.35"/></material>
+      </visual>
+      <collision>
+        <origin xyz="0 0 ${table_top + table_margin - 0.05}"/>
+        <geometry><box size="${table_size} ${table_size} 0.1"/></geometry>
+      </collision>
+    </link>
+    <joint name="base_to_table" type="fixed">
+      <parent link="base_link"/>
+      <child link="table"/>
+    </joint>
+  </xacro:if>
+
+  <!-- Tool frame on the axis of joint_6 (ROS-Industrial convention: z out of the flange). Turned by 180°: the export
+       of 2026-11-28 turned the frames of the links about z, and this keeps tool0 as it was. -->
   <link name="tool0"/>
   <joint name="link_6_to_tool0" type="fixed">
     <parent link="link_6"/>
     <child link="tool0"/>
-    <origin xyz="0 0 0" rpy="0 0 0"/>
+    <origin xyz="0 0 0" rpy="0 0 3.14159265"/>
   </joint>
+
+  <!-- Gazebo: friction of the PLA+ parts on what they touch. ESTIMATE, not measured. -->
+  <xacro:macro name="pla_plus" params="names">
+    <xacro:if value="${names}">
+      <gazebo reference="${names[0]}"><mu1>0.35</mu1><mu2>0.35</mu2></gazebo>
+      <xacro:pla_plus names="${names[1:]}"/>
+    </xacro:if>
+  </xacro:macro>
+  <xacro:if value="${hw == 'gazebo'}">
+    <xacro:pla_plus names="${['base_link', 'link_1', 'link_2', 'link_3', 'link_4', 'link_5', 'link_6', 'gripper_base']}"/>
+  </xacro:if>
 
   <xacro:arm_ros2_control hardware="$(arg hardware)" controllers_file="$(arg controllers_file)"
                           joints="${['joint_1', 'joint_2', 'joint_3', 'joint_4', 'joint_5', 'joint_6']}"/>

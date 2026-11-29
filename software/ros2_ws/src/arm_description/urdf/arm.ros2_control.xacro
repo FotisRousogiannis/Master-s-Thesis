@@ -7,7 +7,7 @@
     mock   - mock_components/GenericSystem: commands are echoed back as state (no physics)
     gazebo - gz_ros2_control/GazeboSimSystem: joints driven by Gazebo Harmonic
     real   - topic_based_ros2_control/TopicBasedSystem (docs/decisions/0024): commands on
-             /base/joint_commands, positions from /base/joint_states, as JointState in radians.
+             /base/joint_commands_raw (→ command_gate → /base/joint_commands), positions from /base/joint_states, as JointState in radians.
              Today the Raspberry Pi (arm_pi_driver) answers there; later the ESP32, unchanged.
 -->
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
@@ -30,6 +30,19 @@
     </xacro:if>
   </xacro:macro>
 
+  <xacro:macro name="arm_mimic_joints" params="names">
+    <xacro:if value="${names}">
+      <joint name="${names[0]}" mimic="false">
+        <command_interface name="position"/>
+        <state_interface name="position">
+          <param name="initial_value">0.0</param>
+        </state_interface>
+        <state_interface name="velocity"/>
+      </joint>
+      <xacro:arm_mimic_joints names="${names[1:]}"/>
+    </xacro:if>
+  </xacro:macro>
+
   <xacro:macro name="arm_ros2_control" params="hardware joints controllers_file">
 
     <ros2_control name="arm_system" type="system">
@@ -42,7 +55,8 @@
         </xacro:if>
         <xacro:if value="${hardware == 'real'}">
           <plugin>topic_based_ros2_control/TopicBasedSystem</plugin>
-          <param name="joint_commands_topic">/base/joint_commands</param>
+          <!-- _raw: through arm_bringup/command_gate.py, never straight to the Pi (ADR-0028) -->
+          <param name="joint_commands_topic">/base/joint_commands_raw</param>
           <param name="joint_states_topic">/base/joint_states</param>
           <!-- Publish every cycle, also when holding still: the Pi stops after 0.2 s without
                commands (watchdog), so silence must mean "connection lost", never "at target". -->
@@ -51,6 +65,15 @@
       </hardware>
 
       <xacro:arm_command_joints names="${joints}"/>
+
+      <!-- Only in Gazebo: the gripper and the rest of its linkage. The plugin does not move joints that mimic (tried:
+           they stayed at 0), so each is commanded, with its own sign; mimic="false" is for ros2_control alone.
+           On mock and on the real arm gripper_controller.py moves it without ros2_control (docs/decisions/0027, 0035). -->
+      <xacro:if value="${hardware == 'gazebo'}">
+        <xacro:arm_command_joint name="gripper"/>
+        <xacro:arm_mimic_joints names="${['gripper_finger_1_shaft_up', 'gripper_finger_1', 'gripper_finger_2_shaft_down',
+                                          'gripper_finger_2_shaft_up', 'gripper_finger_2']}"/>
+      </xacro:if>
     </ros2_control>
 
     <xacro:if value="${hardware == 'gazebo'}">

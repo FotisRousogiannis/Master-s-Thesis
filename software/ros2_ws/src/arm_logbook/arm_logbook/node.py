@@ -45,6 +45,8 @@ class LogbookNode(Node):
         self.get_logger().info(f"Ημερολόγιο: {self._book.path}")
 
     def _on_joint_state(self, msg):
+        if list(msg.name) == ["gripper"]:  # its own message (gripper_controller), not the arm
+            return
         positions = dict(zip(msg.name, msg.position))
         stopped = self._still.update(positions, time.monotonic())
         if stopped:

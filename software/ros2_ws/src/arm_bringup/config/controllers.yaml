@@ -10,6 +10,21 @@ controller_manager:
     arm_controller:
       type: joint_trajectory_controller/JointTrajectoryController
 
+    # Only started in Gazebo: what gripper_controller.py commands there (docs/decisions/0035).
+    gripper_position_controller:
+      type: forward_command_controller/ForwardCommandController
+
+gripper_position_controller:
+  ros__parameters:
+    joints:                                   # the order of LINKAGE in gripper_controller.py
+      - gripper
+      - gripper_finger_1_shaft_up
+      - gripper_finger_1
+      - gripper_finger_2_shaft_down
+      - gripper_finger_2_shaft_up
+      - gripper_finger_2
+    interface_name: position
+
 arm_controller:
   ros__parameters:
     joints:
@@ -24,6 +39,9 @@ arm_controller:
     state_interfaces:
       - position
       - velocity
+    # On activation hold the MEASURED position. The default (true) takes the last command as the position, and the
+    # plugin of hardware:=real starts with 0 there: the arm would be sent to zero (ADR-0028).
+    set_last_command_interface_value_as_state_on_activation: false
     state_publish_rate: 50.0
     action_monitor_rate: 20.0
     # The GUI may command a subset of the joints; the others hold their position.

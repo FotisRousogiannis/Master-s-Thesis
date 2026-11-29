@@ -77,6 +77,8 @@ def _stack(context):
                 "xacro ",
                 f"{description_share}/urdf/arm.urdf.xacro",
                 f" hardware:={hardware}",
+                f" table:={'false' if sim else 'true'}",  # Gazebo has its own ground; MoveIt always has the table
+                f" physics:={'true' if sim else 'false'}",  # light shapes for Gazebo; MoveIt has the precise ones
                 f" controllers_file:={controllers_file}",
             ]
         ),
@@ -138,6 +140,12 @@ def _stack(context):
             )
         )
 
+    actions.append(Node(package="arm_bringup", executable="gripper_controller.py", output="screen",
+                        parameters=[{"mode": hardware, "use_sim_time": sim}]))
+    if sim:
+        actions.append(_spawner("gripper_position_controller", sim))
+    if hardware == "real":  # what ros2_control sends reaches the Pi only through the gate (ADR-0028)
+        actions.append(Node(package="arm_bringup", executable="command_gate.py", output="screen"))
     actions.append(_spawner("joint_state_broadcaster", sim))
     if hardware == "real":
         actions += _after_first_state(_spawner("arm_controller", sim))
